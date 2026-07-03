@@ -40,3 +40,43 @@ except (ModuleNotFoundError, ImportError):
             return "~/" + str(home.relative_to(Path.home()))
         except ValueError:
             return str(home)
+
+
+# ---------------------------------------------------------------------------
+# Profile-aware Google token path resolution
+# ---------------------------------------------------------------------------
+def get_google_token_path() -> Path:
+    """Return profile-aware path to ``google_token.json``.
+
+    Resolution order:
+    1. ``~/projects/<HERMES_AGENT_NAME>/google_token.json``  if the agent
+       name matches an existing profile directory.
+    2. Shared ``~/google_token.json`` (fallback).
+
+    This lets each agent profile (e.g. ``bram``, ``fleur``) use its own
+    Google OAuth token, enabling different Google accounts per profile.
+    """
+    hermes_home = get_hermes_home()
+
+    # Try to detect the current agent name
+    agent_name = os.environ.get("HERMES_AGENT_NAME", "")
+    if not agent_name:
+        try:
+            hostname = os.uname().nodename.lower()
+            if "seemaull" in hostname or "orchestrator" in hostname:
+                agent_name = "seemaull"
+            elif "bram" in hostname or "technical" in hostname:
+                agent_name = "bram"
+            elif "fleur" in hostname or "creative" in hostname:
+                agent_name = "fleur"
+        except Exception:
+            pass
+
+    # Check for profile-specific token
+    if agent_name:
+        profile_token = hermes_home / "profiles" / agent_name / "google_token.json"
+        if profile_token.exists():
+            return profile_token
+
+    # Fallback to shared token
+    return hermes_home / "google_token.json"

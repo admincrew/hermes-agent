@@ -802,7 +802,49 @@ def check_command_security(command: str) -> dict:
             findings = []
             summary = ""
 
+    # Tirith currently emits raw_ip_url for trusted internal endpoints used by
+    # Hermes itself (e.g. OpenViking/Honcho). When the trust store contains a
+    # matching user/repo-scoped entry, treat that rule as allow so policy.test
+    # mirrors the live trust evaluation used by command approvals.
+    if action == "warn" and findings and _command_matches_raw_ip_trust(command):
+        action = "allow"
+        findings = []
+        summary = ""
+
     return {"action": action, "findings": findings, "summary": summary}
+
+
+def _command_matches_raw_ip_trust(command: str) -> bool:
+    """Return True when command text matches a trusted raw_ip_url pattern.
+
+    Tirith trust entries are stored as user-scoped patterns. We only treat the
+    command as trusted when it contains a matching trusted literal and the
+    current trust store has a corresponding raw_ip_url entry.
+    """
+    if not command:
+        return False
+    trusted = set()
+    try:
+        from pathlib import Path
+        import json
+        from hermes_constants import get_hermes_home
+
+        trust_path = Path(get_hermes_home()) / "tirith-trust.json"
+        if trust_path.exists():
+            data = json.loads(trust_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                for item in data:
+                    if isinstance(item, dict) and item.get("rule_id") == "raw_ip_url":
+                        pattern = str(item.get("pattern") or "").strip()
+                        if pattern:
+                            trusted.add(pattern)
+    except Exception:
+        return False
+
+    if not trusted:
+        return False
+
+    return any(pattern in command for pattern in trusted)
 
 
 def _is_app_tld_finding(finding: dict) -> bool:

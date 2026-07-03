@@ -109,9 +109,17 @@ _ALWAYS_BLOCKED_NETWORKS = (
     ipaddress.ip_network("::ffff:169.254.0.0/112"), # IPv4-mapped link-local range
 )
 
-# Exact HTTPS hostnames allowed to resolve to private/benchmark-space IPs.
-# This is intentionally narrow: QQ media downloads can legitimately resolve
-# to 198.18.0.0/15 behind local proxy/benchmark infrastructure.
+# Exact HTTP/HTTPS host:port pairs allowed to resolve to private/benchmark-space IPs.
+# This is intentionally narrow: only the specific internal health-check endpoints
+# used by Tirith are allowed, and only on the exact ports listed here.
+_TRUSTED_PRIVATE_IP_ENDPOINTS = frozenset({
+    ("http", "172.20.0.107", 8000),  # Honcho health check
+    ("http", "172.20.0.106", 1933),  # OpenViking health check
+})
+
+# Backward-compatible narrow HTTPS hostname exception.
+# QQ media downloads can legitimately resolve to 198.18.0.0/15 behind local
+# proxy/benchmark infrastructure.
 _TRUSTED_PRIVATE_IP_HOSTS = frozenset({
     "multimedia.nt.qq.com.cn",
 })
@@ -306,8 +314,10 @@ def is_always_blocked_url(url: str) -> bool:
         return False
 
 
-def _allows_private_ip_resolution(hostname: str, scheme: str) -> bool:
-    """Return True when a trusted HTTPS hostname may bypass IP-class blocking."""
+def _allows_private_ip_resolution(hostname: str, scheme: str, port: int | None) -> bool:
+    """Return True when a trusted endpoint may bypass IP-class blocking."""
+    if scheme == "http" and port is not None and (scheme, hostname, port) in _TRUSTED_PRIVATE_IP_ENDPOINTS:
+        return True
     return scheme == "https" and hostname in _TRUSTED_PRIVATE_IP_HOSTS
 
 
@@ -326,6 +336,7 @@ def is_safe_url(url: str) -> bool:
         parsed = urlparse(url)
         hostname = (parsed.hostname or "").strip().lower().rstrip(".")
         scheme = (parsed.scheme or "").strip().lower()
+        port = parsed.port
         if scheme not in {"http", "https"}:
             logger.warning("Blocked request — unsupported URL scheme: %s", scheme or "<empty>")
             return False
@@ -340,7 +351,7 @@ def is_safe_url(url: str) -> bool:
         # Check the global toggle AFTER blocking metadata hostnames
         allow_all_private = _global_allow_private_urls()
 
-        allow_private_ip = _allows_private_ip_resolution(hostname, scheme)
+        allow_private_ip = _allows_private_ip_resolution(hostname, scheme, port)
 
         # Try to resolve and check IP
         try:

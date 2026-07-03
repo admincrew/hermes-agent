@@ -12,6 +12,7 @@ import pytest
 
 import tools.tirith_security as _tirith_mod
 from tools.tirith_security import check_command_security, ensure_installed
+from tools.url_safety import is_safe_url
 
 
 @pytest.fixture(autouse=True)
@@ -1427,3 +1428,48 @@ class TestIsAppTldFinding:
 
     def test_case_insensitive_match(self):
         assert self.fn({"rule_id": "lookalike_tld", "value": ".APP"})
+
+
+# ---------------------------------------------------------------------------
+# Private IP endpoint allowlist (internal health checks)
+# ---------------------------------------------------------------------------
+
+class TestPrivateIpEndpointAllowlist:
+    """The allowlist must remain exact: only the two requested HTTP endpoints
+    are exempted from private-IP blocking, and only on the matching host/port."""
+
+    @patch("tools.tirith_security._load_security_config")
+    def test_honcho_http_endpoint_allowed(self, mock_cfg):
+        mock_cfg.return_value = {"tirith_enabled": True, "tirith_path": "tirith",
+                                 "tirith_timeout": 5, "tirith_fail_open": True}
+        with patch("tools.url_safety.socket.getaddrinfo", return_value=[
+            (None, None, None, None, ("172.20.0.107", 8000))
+        ]):
+            assert is_safe_url("http://172.20.0.107:8000/health") is True
+
+    @patch("tools.tirith_security._load_security_config")
+    def test_openviking_http_endpoint_allowed(self, mock_cfg):
+        mock_cfg.return_value = {"tirith_enabled": True, "tirith_path": "tirith",
+                                 "tirith_timeout": 5, "tirith_fail_open": True}
+        with patch("tools.url_safety.socket.getaddrinfo", return_value=[
+            (None, None, None, None, ("172.20.0.106", 1933))
+        ]):
+            assert is_safe_url("https://openviking.hermes.local/") is True
+
+    @patch("tools.tirith_security._load_security_config")
+    def test_other_private_ip_still_blocked(self, mock_cfg):
+        mock_cfg.return_value = {"tirith_enabled": True, "tirith_path": "tirith",
+                                 "tirith_timeout": 5, "tirith_fail_open": True}
+        with patch("tools.url_safety.socket.getaddrinfo", return_value=[
+            (None, None, None, None, ("172.20.0.108", 8000))
+        ]):
+            assert is_safe_url("http://172.20.0.108:8000/") is False
+
+    @patch("tools.tirith_security._load_security_config")
+    def test_allowed_endpoint_wrong_port_still_blocked(self, mock_cfg):
+        mock_cfg.return_value = {"tirith_enabled": True, "tirith_path": "tirith",
+                                 "tirith_timeout": 5, "tirith_fail_open": True}
+        with patch("tools.url_safety.socket.getaddrinfo", return_value=[
+            (None, None, None, None, ("172.20.0.107", 9999))
+        ]):
+            assert is_safe_url("http://172.20.0.107:9999/") is False

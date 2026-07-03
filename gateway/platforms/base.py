@@ -4187,8 +4187,85 @@ class BasePlatformAdapter(ABC):
         try:
             await self._run_processing_hook("on_processing_start", event)
 
-            # Call the handler (this can take a while with tool calls)
-            response = await self._message_handler(event)
+            # Call the handler (this can take a while with tool calls).
+            # Bind gateway session metadata into ContextVars so tools invoked
+            # by the agent (notably natural kanban_create) can auto-subscribe
+            # completion/block notifications back to the originating chat.
+            logger.info("[%s] OpenViking probe event_content=%r", self.name, getattr(event, "content", None))
+
+            _session_env_tokens = None
+            try:
+                from gateway.session_context import set_session_vars
+                src = event.source
+                platform = getattr(getattr(src, "platform", None), "value", None) or str(getattr(src, "platform", "") or "")
+                _session_platform = platform.lower()
+                _session_source = str(getattr(src, "source_id", "") or "")
+                _session_chat_id = str(getattr(src, "chat_id", "") or "")
+                _session_chat_name = str(getattr(src, "chat_name", "") or "")
+                _session_thread_id = str(getattr(src, "thread_id", "") or "")
+                _session_user_id = str(getattr(src, "user_id", "") or "")
+                _session_user_name = str(getattr(src, "user_name", "") or "")
+                _session_key = str(session_key or "")
+                _session_id = str(getattr(event, "session_id", "") or "")
+                _session_message_id = str(getattr(event, "message_id", "") or getattr(event, "id", "") or "")
+
+                _session_env_tokens = set_session_vars(
+                    platform=_session_platform,
+                    source=_session_source,
+                    chat_id=_session_chat_id,
+                    chat_name=_session_chat_name,
+                    thread_id=_session_thread_id,
+                    user_id=_session_user_id,
+                    user_name=_session_user_name,
+                    session_key=_session_key,
+                    session_id=_session_id,
+                    message_id=_session_message_id,
+                )
+
+                # Also export to os.environ for tool execution paths that run
+                # outside the current ContextVar context. These are restored
+                # in the finally block below.
+                import os as _os
+                _old_session_env = {k: _os.environ.get(k) for k in (
+                    "HERMES_SESSION_PLATFORM",
+                    "HERMES_SESSION_SOURCE",
+                    "HERMES_SESSION_CHAT_ID",
+                    "HERMES_SESSION_CHAT_NAME",
+                    "HERMES_SESSION_THREAD_ID",
+                    "HERMES_SESSION_USER_ID",
+                    "HERMES_SESSION_USER_NAME",
+                    "HERMES_SESSION_KEY",
+                    "HERMES_SESSION_ID",
+                    "HERMES_SESSION_MESSAGE_ID",
+                )}
+                _os.environ["HERMES_SESSION_PLATFORM"] = _session_platform
+                _os.environ["HERMES_SESSION_SOURCE"] = _session_source
+                _os.environ["HERMES_SESSION_CHAT_ID"] = _session_chat_id
+                _os.environ["HERMES_SESSION_CHAT_NAME"] = _session_chat_name
+                _os.environ["HERMES_SESSION_THREAD_ID"] = _session_thread_id
+                _os.environ["HERMES_SESSION_USER_ID"] = _session_user_id
+                _os.environ["HERMES_SESSION_USER_NAME"] = _session_user_name
+                _os.environ["HERMES_SESSION_KEY"] = _session_key
+                _os.environ["HERMES_SESSION_ID"] = _session_id
+                _os.environ["HERMES_SESSION_MESSAGE_ID"] = _session_message_id
+
+                response = await self._message_handler(event)
+            finally:
+                if _session_env_tokens is not None:
+                    try:
+                        from gateway.session_context import clear_session_vars
+                        clear_session_vars(_session_env_tokens)
+                    except Exception:
+                        pass
+                try:
+                    import os as _os
+                    for _k, _v in (_old_session_env or {}).items():
+                        if _v is None:
+                            _os.environ.pop(_k, None)
+                        else:
+                            _os.environ[_k] = _v
+                except Exception:
+                    pass
             is_ephemeral_response = isinstance(response, EphemeralReply)
 
             # Slash-command handlers may return an EphemeralReply sentinel to

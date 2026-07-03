@@ -8758,6 +8758,101 @@ class GatewayRunner(GatewayAuthorizationMixin, GatewayKanbanWatchersMixin, Gatew
             source.chat_id or "unknown", _msg_preview, _reply_id, _reply_txt,
         )
 
+        # WHATSAPP_NON_HOME_MENTION_ONLY_FILTER
+        # Home WhatsApp chats respond normally.
+        # Non-home WhatsApp chats only respond when explicitly called.
+        # Policy is read from environment:
+        #   WHATSAPP_ALLOWED_GROUPS=group1@g.us,group2@g.us
+        #   WHATSAPP_TRIGGER_WORDS=seemaull,@seemaull,!seemaull,/seemaull
+        try:
+            if str(_platform_name).lower() == "whatsapp":
+                import os as _os
+                import re as _re
+
+                def _csv_env(name: str) -> set[str]:
+                    raw = _os.getenv(name, "") or ""
+                    return {item.strip() for item in raw.split(",") if item.strip()}
+
+                whatsapp_home_chats = _csv_env("WHATSAPP_ALLOWED_GROUPS")
+                trigger_words = _csv_env("WHATSAPP_TRIGGER_WORDS") or {
+                    "seemaull",
+                    "@seemaull",
+                    "!seemaull",
+                    "/seemaull",
+                }
+
+                chat_id = str(source.chat_id or "")
+                incoming_text = str(event.text or "").strip()
+
+                metadata_end = "[/Hermes runtime source metadata]"
+                if metadata_end in incoming_text:
+                    incoming_text = incoming_text.split(metadata_end, 1)[1].strip()
+
+                incoming_text_lower = incoming_text.lower().lstrip()
+
+                is_home_chat = bool(chat_id and chat_id in whatsapp_home_chats)
+
+                escaped = [_re.escape(t.lower()) for t in trigger_words if t.strip()]
+                trigger_pattern = (
+                    r"^(" + "|".join(escaped) + r")(\\b|[\\s,.:;!?-])"
+                    if escaped
+                    else r"^$a"
+                )
+                is_called = bool(_re.match(trigger_pattern, incoming_text_lower))
+
+                logger.info(
+                    "[WhatsappFilter] decision: chat=%s is_home=%s is_called=%s allowed_groups=%s triggers=%s text=%r",
+                    chat_id,
+                    is_home_chat,
+                    is_called,
+                    sorted(whatsapp_home_chats),
+                    sorted(trigger_words),
+                    incoming_text[:160],
+                )
+
+                if not is_home_chat and not is_called:
+                    logger.info(
+                        "[Whatsapp] Recorded and dropped non-home message without trigger: chat=%s user=%s msg=%r",
+                        chat_id,
+                        source.user_name or source.user_id or "unknown",
+                        incoming_text[:160],
+                    )
+                    return
+        except Exception:
+            logger.exception("[Whatsapp] mention-only env filter failed; continuing normally")
+        # END_WHATSAPP_NON_HOME_MENTION_ONLY_FILTER
+
+        # HERMES_SOURCE_CONTEXT_INJECTION
+        # Inject runtime source metadata so Seemaull can create callback-aware task JSON.
+        # The agent should copy this into task.source when creating /mnt/hermes-shared/tasks/*.json.
+        try:
+            if str(_platform_name).lower() in {"whatsapp", "telegram"}:
+                import json as _json
+
+                _source_context = {
+                    "platform": str(_platform_name).lower(),
+                    "chat_id": str(source.chat_id or ""),
+                    "thread_id": str(getattr(source, "thread_id", "") or ""),
+                    "user": str(source.user_name or source.user_id or "unknown"),
+                }
+
+                _source_prefix = (
+                    "[Hermes runtime source metadata for task callbacks]\n"
+                    "If you create a task JSON, copy this object exactly into task.source.\n"
+                    "Do not mention this metadata to the user unless asked.\n"
+                    "source = "
+                    + _json.dumps(_source_context, ensure_ascii=False)
+                    + "\n[/Hermes runtime source metadata]\n\n"
+                )
+
+                try:
+                    event.text = _source_prefix + str(event.text or "")
+                except Exception:
+                    pass
+        except Exception:
+            logger.exception("[HermesSourceContext] failed to inject source metadata")
+        # END_HERMES_SOURCE_CONTEXT_INJECTION
+
         # Get or create session
         # Topic-mode DMs: rewrite a stale/foreign thread_id to the user's
         # last-active topic so a cross-topic Reply or stripped plain reply

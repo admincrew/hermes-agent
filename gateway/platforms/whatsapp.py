@@ -960,6 +960,101 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         
         return {"name": chat_id, "type": "dm"}
     
+    # OPENVIKING_WHATSAPP_LOCAL_HELPER_START
+    async def _openviking_whatsapp_add_context(self, event):
+        import asyncio as _asyncio
+        import json as _json
+        import os as _os
+        from pathlib import Path as _Path
+
+        try:
+            _policy_path = _Path.home() / ".hermes/openviking-retrieval-policy.json"
+            _policy = {}
+            if _policy_path.exists():
+                try:
+                    _policy = _json.loads(_policy_path.read_text())
+                except Exception as _exc:
+                    logger.warning("[%s] OpenViking policy unreadable: %s", self.name, _exc)
+                    _policy = {}
+
+            _env_enabled = _os.getenv("OPENVIKING_ASSISTED_RETRIEVAL", "1").lower()
+            if _env_enabled in {"0", "false", "no", "off"}:
+                return
+            if _policy.get("enabled", True) is False:
+                return
+
+            _content = getattr(event, "content", "") or getattr(event, "text", "") or ""
+            if not isinstance(_content, str) or not _content.strip():
+                return
+            if "[OpenViking retrieved context]" in _content:
+                return
+
+            _keywords = _policy.get("keywords") or [
+                "runbook", "config", "policy", "setup", "error", "log", "logs",
+                "source", "api", "maintenance", "gateway", "whatsapp", "honcho",
+                "openviking", "sumopod",
+            ]
+            _keywords = [str(x).strip().lower() for x in _keywords if str(x).strip()]
+            _lower = _content.lower()
+            _explicit = _lower.startswith(("/kb ", "/runbook ", "/knowledge ", "cari runbook ", "cek runbook "))
+            if not _explicit and not any(term in _lower for term in _keywords):
+                return
+
+            _script = str(_Path.home() / ".local/bin/search-knowledge-context")
+            if not _os.path.exists(_script):
+                _script = str(_Path.home() / ".hermes/hermes-agent/scripts/openviking/search_knowledge_context.py")
+            if not _os.path.exists(_script):
+                logger.warning("[%s] OpenViking helper missing: %s", self.name, _script)
+                return
+
+            _timeout = _policy.get("timeout_seconds", 12)
+            try:
+                _timeout = float(_timeout)
+            except Exception:
+                _timeout = 12.0
+
+            _proc = await _asyncio.create_subprocess_exec(
+                _script,
+                _content[:500],
+                stdout=_asyncio.subprocess.PIPE,
+                stderr=_asyncio.subprocess.PIPE,
+            )
+            _stdout, _stderr = await _asyncio.wait_for(_proc.communicate(), timeout=_timeout)
+
+            if _proc.returncode != 0:
+                logger.warning(
+                    "[%s] OpenViking WhatsApp helper failed rc=%s stderr=%s",
+                    self.name,
+                    _proc.returncode,
+                    _stderr.decode(errors="replace")[:300],
+                )
+                return
+
+            _ctx = _stdout.decode(errors="replace").strip()
+            if not _ctx:
+                return
+            if len(_ctx) > 6000:
+                _ctx = _ctx[:6000] + chr(10) + "...[OpenViking context truncated]"
+
+            _note = (
+                _ctx
+                + chr(10) + chr(10)
+                + "Instruction: Use the retrieved OpenViking context above as technical documentation when relevant. "
+                + "Answer directly from it when possible. Do not say OpenViking is empty if this context is present."
+            )
+
+            new_content = _note + chr(10) + chr(10) + "[User message]" + chr(10) + _content
+
+            if hasattr(event, "content"):
+                event.content = new_content
+            if hasattr(event, "text"):
+                event.text = new_content
+
+            logger.info("[%s] OpenViking WhatsApp local context injected (%d chars)", self.name, len(_ctx))
+        except Exception as _exc:
+            logger.warning("[%s] OpenViking WhatsApp local retrieval skipped: %s", self.name, _exc)
+    # OPENVIKING_WHATSAPP_LOCAL_HELPER_END
+
     async def _poll_messages(self) -> None:
         """Poll the bridge for incoming messages."""
         import aiohttp
@@ -984,6 +1079,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
                                 if event.message_type == MessageType.TEXT:
                                     self._enqueue_text_event(event)
                                 else:
+                                    # OPENVIKING_WHATSAPP_DIRECT_START
+                                    await self._openviking_whatsapp_add_context(event)
+                                    # OPENVIKING_WHATSAPP_DIRECT_END
                                     await self.handle_message(event)
             except asyncio.CancelledError:
                 break
@@ -1052,6 +1150,9 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             event = self._pending_text_batches.pop(key, None)
             if not event:
                 return
+            # OPENVIKING_WHATSAPP_DIRECT_START
+            await self._openviking_whatsapp_add_context(event)
+            # OPENVIKING_WHATSAPP_DIRECT_END
             await self.handle_message(event)
         finally:
             if self._pending_text_batch_tasks.get(key) is current_task:

@@ -241,6 +241,28 @@ class GatewayKanbanWatchersMixin:
                                 if not events:
                                     continue
                                 task = _kb.get_task(conn, sub["task_id"])
+
+                                # Prefer the latest meaningful Kanban comment as the
+                                # human-facing completion handoff. Workers often write
+                                # the full result as a task comment, while the terminal
+                                # completed event summary may be only a short header.
+                                latest_comment = ""
+                                try:
+                                    row = conn.execute(
+                                        "SELECT body FROM task_comments "
+                                        "WHERE task_id = ? "
+                                        "ORDER BY created_at DESC, id DESC "
+                                        "LIMIT 1",
+                                        (sub["task_id"],),
+                                    ).fetchone()
+                                    if row:
+                                        if hasattr(row, "keys"):
+                                            latest_comment = str(row["body"] or "")
+                                        else:
+                                            latest_comment = str(row[0] or "")
+                                except Exception:
+                                    latest_comment = ""
+
                                 logger.debug(
                                     "kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                                     len(events), sub["task_id"], slug, old_cursor, cursor,
@@ -252,6 +274,7 @@ class GatewayKanbanWatchersMixin:
                                     "events": events,
                                     "task": task,
                                     "board": slug,
+                                    "latest_comment": latest_comment,
                                 })
                         finally:
                             conn.close()
@@ -295,23 +318,28 @@ class GatewayKanbanWatchersMixin:
                         who = (task.assignee if task and task.assignee else None)
                         tag = f"@{who} " if who else ""
                         if kind == "completed":
-                            # Prefer the run's summary (the worker's
-                            # intentional human-facing handoff, carried
-                            # in the event payload), then fall back to
-                            # task.result for legacy rows written before
-                            # runs shipped.
+                            # Prefer the latest meaningful task comment as the
+                            # full handoff. Fall back to task.result, then to the
+                            # completed event summary.
                             handoff = ""
+                            latest_comment = str(d.get("latest_comment") or "").strip()
                             payload_summary = None
                             if ev.payload and ev.payload.get("summary"):
-                                payload_summary = str(ev.payload["summary"])
-                            if payload_summary:
-                                lines = payload_summary.strip().splitlines()
-                                h = lines[0][:200] if lines else payload_summary[:200]
-                                handoff = f"\n{h}"
+                                payload_summary = str(ev.payload["summary"]).strip()
+
+                            if latest_comment:
+                                handoff_text = latest_comment
+                                if len(handoff_text) > 3500:
+                                    handoff_text = handoff_text[:3500].rstrip() + "\n…"
+                                handoff = f"\n{handoff_text}"
                             elif task and task.result:
-                                lines = task.result.strip().splitlines()
-                                r = lines[0][:160] if lines else task.result[:160]
-                                handoff = f"\n{r}"
+                                handoff_text = task.result.strip()
+                                if len(handoff_text) > 3500:
+                                    handoff_text = handoff_text[:3500].rstrip() + "\n…"
+                                handoff = f"\n{handoff_text}"
+                            elif payload_summary:
+                                handoff = f"\n{payload_summary[:500]}"
+
                             msg = (
                                 f"✔ {tag}Kanban {sub['task_id']} done"
                                 f" — {title}{handoff}"

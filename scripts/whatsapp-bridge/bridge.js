@@ -284,6 +284,64 @@ async function startSocket() {
       const isGroup = chatId.endsWith('@g.us');
       const senderNumber = senderId.replace(/@.*/, '');
 
+      // HERMES_WA_RECORD_TEE_HOOK
+      // Copy incoming WhatsApp messages to a spool file before allowlist filtering.
+      // This does not consume /messages and does not create a second WhatsApp session.
+      try {
+        if (!msg.key.fromMe) {
+          const recordContent = getMessageContent(msg);
+          let recordText = '';
+
+          if (recordContent.conversation) {
+            recordText = recordContent.conversation;
+          } else if (recordContent.extendedTextMessage?.text) {
+            recordText = recordContent.extendedTextMessage.text;
+          } else if (recordContent.imageMessage?.caption) {
+            recordText = recordContent.imageMessage.caption;
+          } else if (recordContent.videoMessage?.caption) {
+            recordText = recordContent.videoMessage.caption;
+          } else if (recordContent.documentMessage?.caption) {
+            recordText = recordContent.documentMessage.caption;
+          } else if (recordContent.buttonsResponseMessage?.selectedDisplayText) {
+            recordText = recordContent.buttonsResponseMessage.selectedDisplayText;
+          } else if (recordContent.listResponseMessage?.title) {
+            recordText = recordContent.listResponseMessage.title;
+          } else if (recordContent.templateButtonReplyMessage?.selectedDisplayText) {
+            recordText = recordContent.templateButtonReplyMessage.selectedDisplayText;
+          }
+
+          recordText = String(recordText || '').trim();
+
+          if (recordText) {
+            const recordBase = process.env.HERMES_WHATSAPP_SPOOL_DIR || '/mnt/hermes-shared/whatsapp-spool';
+            mkdirSync(recordBase, { recursive: true });
+
+            const record = {
+              ts: new Date().toISOString(),
+              platform: 'whatsapp',
+              message_id: String(msg.key.id || ''),
+              chat_id: String(chatId || ''),
+              user_id: String(senderId || ''),
+              user_name: String(msg.pushName || ''),
+              text: recordText
+            };
+
+            writeFileSync(
+              path.join(recordBase, 'raw.jsonl'),
+              JSON.stringify(record) + '\n',
+              { flag: 'a' }
+            );
+
+            if (WHATSAPP_DEBUG) {
+              console.log(`[HermesSpool] copied incoming message chat=${chatId} user=${senderId} text=${recordText.slice(0, 80)}`);
+            }
+          }
+        }
+      } catch (err) {
+        console.error('[HermesSpool] failed to copy incoming message', err);
+      }
+      // END_HERMES_WA_RECORD_TEE_HOOK
+
       // Handle fromMe messages based on mode
       if (msg.key.fromMe) {
         if (isGroup || chatId.includes('status')) continue;

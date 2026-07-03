@@ -193,6 +193,20 @@ async def auth_login(request: Request, provider: str, next: str = ""):
             detail=f"Provider does not support interactive login: {provider!r}",
         )
 
+
+    # Compatibility guard for password providers.
+    # They must never enter the OAuth flow.
+    if getattr(p, "supports_password", False):
+        from fastapi.responses import RedirectResponse
+        from urllib.parse import quote
+
+        target = "/login"
+        if next:
+            target += "?next=" + quote(next, safe="/")
+
+        return RedirectResponse(url=target, status_code=307)
+
+
     try:
         ls = p.start_login(redirect_uri=_redirect_uri(request))
     except ProviderError as e:
